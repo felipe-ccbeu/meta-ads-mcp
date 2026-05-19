@@ -1,0 +1,131 @@
+const BASE = 'https://graph.facebook.com/v21.0';
+
+function token(): string {
+  const t = process.env.META_ACCESS_TOKEN;
+  if (!t) throw new Error('META_ACCESS_TOKEN not set');
+  return t;
+}
+
+export async function metaGet<T = unknown>(
+  path: string,
+  params: Record<string, string> = {}
+): Promise<T> {
+  const url = new URL(`${BASE}${path}`);
+  url.searchParams.set('access_token', token());
+  for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+
+  const res = await fetch(url.toString());
+  const data = (await res.json()) as { error?: { message: string; code?: number; error_subcode?: number; fbtrace_id?: string } } & T;
+  if (data.error) {
+    const e = data.error;
+    throw new Error(`Meta API [${e.code ?? '?'}/${e.error_subcode ?? '?'}]: ${e.message} | trace: ${e.fbtrace_id ?? '-'}`);
+  }
+  return data;
+}
+
+export async function metaPost<T = unknown>(
+  path: string,
+  body: Record<string, unknown>
+): Promise<T> {
+  const url = new URL(`${BASE}${path}`);
+  url.searchParams.set('access_token', token());
+
+  const res = await fetch(url.toString(), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = (await res.json()) as { error?: { message: string; code?: number; error_subcode?: number; fbtrace_id?: string; error_user_msg?: string } } & T;
+  if (data.error) {
+    const e = data.error;
+    throw new Error(`Meta API [${e.code ?? '?'}/${e.error_subcode ?? '?'}]: ${e.message}${e.error_user_msg ? ` | user: ${e.error_user_msg}` : ''} | trace: ${e.fbtrace_id ?? '-'}`);
+  }
+  return data;
+}
+
+// Envia campos como form-encoded com token no body (necessário para adcreatives/ads)
+export async function metaPostFieldsWithToken<T = unknown>(
+  path: string,
+  fields: Record<string, string>
+): Promise<T> {
+  const url = new URL(`${BASE}${path}`);
+  const allFields = { ...fields, access_token: token() };
+  const body = Object.entries(allFields)
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+    .join('&');
+
+  const res = await fetch(url.toString(), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body,
+  });
+  const raw = await res.text();
+  let data: { error?: { message: string; code?: number; error_subcode?: number; fbtrace_id?: string; error_user_msg?: string; type?: string } } & T;
+  try { data = JSON.parse(raw) as typeof data; } catch {
+    throw new Error(`Meta API: resposta não-JSON (HTTP ${res.status}): ${raw.slice(0, 500)}`);
+  }
+  if (data.error) {
+    const e = data.error;
+    throw new Error(
+      `Meta API [${e.code ?? '?'}/${e.error_subcode ?? '?'}] type=${e.type ?? '-'}: ${e.message}` +
+      (e.error_user_msg ? ` | user: ${e.error_user_msg}` : '') +
+      ` | trace: ${e.fbtrace_id ?? '-'}`
+    );
+  }
+  return data;
+}
+
+// Envia campos como form-encoded (necessário para adsets/campos complexos)
+export async function metaPostFields<T = unknown>(
+  path: string,
+  fields: Record<string, string>
+): Promise<T> {
+  const url = new URL(`${BASE}${path}`);
+  url.searchParams.set('access_token', token());
+
+  const body = new URLSearchParams(fields);
+
+  const res = await fetch(url.toString(), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: body.toString(),
+  });
+  const raw = await res.text();
+  let data: { error?: { message: string; code?: number; error_subcode?: number; fbtrace_id?: string; error_user_msg?: string; error_data?: unknown; is_transient?: boolean; type?: string } } & T;
+  try {
+    data = JSON.parse(raw) as typeof data;
+  } catch {
+    throw new Error(`Meta API: resposta não-JSON (HTTP ${res.status}): ${raw.slice(0, 500)}`);
+  }
+  if (data.error) {
+    const e = data.error;
+    throw new Error(
+      `Meta API [${e.code ?? '?'}/${e.error_subcode ?? '?'}] type=${e.type ?? '-'} transient=${e.is_transient ?? '-'}: ${e.message}` +
+      (e.error_user_msg ? ` | user: ${e.error_user_msg}` : '') +
+      (e.error_data ? ` | data: ${JSON.stringify(e.error_data)}` : '') +
+      ` | trace: ${e.fbtrace_id ?? '-'}`
+    );
+  }
+  return data;
+}
+
+// Upload de imagem via multipart form (base64 bytes)
+export async function metaPostForm<T = unknown>(
+  path: string,
+  files: Record<string, string> // filename → base64
+): Promise<T> {
+  const url = new URL(`${BASE}${path}`);
+  url.searchParams.set('access_token', token());
+
+  const form = new FormData();
+  for (const [filename, base64] of Object.entries(files)) {
+    const binary = Buffer.from(base64, 'base64');
+    const blob = new Blob([binary], { type: 'image/png' });
+    form.append(filename, blob, filename);
+  }
+
+  const res = await fetch(url.toString(), { method: 'POST', body: form });
+  const data = (await res.json()) as { error?: { message: string } } & T;
+  if (data.error) throw new Error(`Meta API: ${data.error.message}`);
+  return data;
+}
