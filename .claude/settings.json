@@ -1,0 +1,17 @@
+{
+  "permissions": {
+    "allow": [
+      "PowerShell(npx tsc --noEmit 2>&1)",
+      "PowerShell(node --version)",
+      "PowerShell(npm --version)",
+      "Bash(npm run *)",
+      "Read(//usr/local/**)",
+      "Read(//c/Users/felipe.fadel/.nvm/versions/**)",
+      "Read(//usr/**)",
+      "Bash(./node_modules/.bin/tsc.cmd --noEmit)",
+      "Bash(find /c/Users/felipe.fadel -name \"node.exe\" 2>/dev/null | head -5)",
+      "Read(//c/Users/felipe.fadel/**)",
+      "Bash(/c/Users/felipe.fadel/tools/node/node-v24.14.0-win-x64/node.exe /c/Users/felipe.fadel/vivr-meta-ads-mcp/node_modules/typescript/bin/tsc --noEmit)"
+    ]
+  }
+}

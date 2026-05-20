@@ -1,4 +1,4 @@
-const BASE = 'https://graph.facebook.com/v21.0';
+const BASE = 'https://graph.facebook.com/v22.0';
 
 function token(): string {
   const t = process.env.META_ACCESS_TOKEN;
@@ -105,6 +105,19 @@ export async function metaPostFields<T = unknown>(
       (e.error_data ? ` | data: ${JSON.stringify(e.error_data)}` : '') +
       ` | trace: ${e.fbtrace_id ?? '-'}`
     );
+  }
+  return data;
+}
+
+export async function metaDelete<T = unknown>(path: string): Promise<T> {
+  const url = new URL(`${BASE}${path}`);
+  url.searchParams.set('access_token', token());
+
+  const res = await fetch(url.toString(), { method: 'DELETE' });
+  const data = (await res.json()) as { error?: { message: string; code?: number; error_subcode?: number; fbtrace_id?: string } } & T;
+  if (data.error) {
+    const e = data.error;
+    throw new Error(`Meta API [${e.code ?? '?'}/${e.error_subcode ?? '?'}]: ${e.message} | trace: ${e.fbtrace_id ?? '-'}`);
   }
   return data;
 }
