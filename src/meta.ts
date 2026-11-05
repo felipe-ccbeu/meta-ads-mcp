@@ -6,15 +6,19 @@ function token(): string {
   return t;
 }
 
+// O token nunca vai na URL (ela aparece em logs): GET/DELETE usam o cabeçalho; POST usa o corpo.
+function authHeader(): Record<string, string> {
+  return { Authorization: `Bearer ${token()}` };
+}
+
 export async function metaGet<T = unknown>(
   path: string,
   params: Record<string, string> = {}
 ): Promise<T> {
   const url = new URL(`${BASE}${path}`);
-  url.searchParams.set('access_token', token());
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
 
-  const res = await fetch(url.toString());
+  const res = await fetch(url.toString(), { headers: authHeader() });
   const data = (await res.json()) as { error?: { message: string; code?: number; error_subcode?: number; fbtrace_id?: string } } & T;
   if (data.error) {
     const e = data.error;
@@ -28,12 +32,11 @@ export async function metaPost<T = unknown>(
   body: Record<string, unknown>
 ): Promise<T> {
   const url = new URL(`${BASE}${path}`);
-  url.searchParams.set('access_token', token());
 
   const res = await fetch(url.toString(), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    body: JSON.stringify({ ...body, access_token: token() }),
   });
   const data = (await res.json()) as { error?: { message: string; code?: number; error_subcode?: number; fbtrace_id?: string; error_user_msg?: string } } & T;
   if (data.error) {
@@ -81,9 +84,8 @@ export async function metaPostFields<T = unknown>(
   fields: Record<string, string>
 ): Promise<T> {
   const url = new URL(`${BASE}${path}`);
-  url.searchParams.set('access_token', token());
 
-  const body = new URLSearchParams(fields);
+  const body = new URLSearchParams({ ...fields, access_token: token() });
 
   const res = await fetch(url.toString(), {
     method: 'POST',
@@ -111,9 +113,8 @@ export async function metaPostFields<T = unknown>(
 
 export async function metaDelete<T = unknown>(path: string): Promise<T> {
   const url = new URL(`${BASE}${path}`);
-  url.searchParams.set('access_token', token());
 
-  const res = await fetch(url.toString(), { method: 'DELETE' });
+  const res = await fetch(url.toString(), { method: 'DELETE', headers: authHeader() });
   const data = (await res.json()) as { error?: { message: string; code?: number; error_subcode?: number; fbtrace_id?: string } } & T;
   if (data.error) {
     const e = data.error;
@@ -128,9 +129,9 @@ export async function metaPostForm<T = unknown>(
   files: Record<string, string> // filename → base64
 ): Promise<T> {
   const url = new URL(`${BASE}${path}`);
-  url.searchParams.set('access_token', token());
 
   const form = new FormData();
+  form.append('access_token', token());
   for (const [filename, base64] of Object.entries(files)) {
     const binary = Buffer.from(base64, 'base64');
     const blob = new Blob([binary], { type: 'image/png' });
@@ -140,5 +141,38 @@ export async function metaPostForm<T = unknown>(
   const res = await fetch(url.toString(), { method: 'POST', body: form });
   const data = (await res.json()) as { error?: { message: string } } & T;
   if (data.error) throw new Error(`Meta API: ${data.error.message}`);
+  return data;
+}
+
+// Envia um arquivo (multipart) direto, sem passar por base64. O token vai como campo do formulário.
+export async function metaPostFile<T = unknown>(
+  path: string,
+  campos: Record<string, string>,
+  arquivo: { campo: string; nome: string; mime: string; dados: Buffer }
+): Promise<T> {
+  const url = new URL(`${BASE}${path}`);
+
+  const form = new FormData();
+  form.append('access_token', token());
+  for (const [k, v] of Object.entries(campos)) form.append(k, v);
+  // cast: o tipo Buffer do Node não bate com BlobPart nesta versão do TypeScript; em tempo de execução é válido
+  form.append(arquivo.campo, new Blob([arquivo.dados as unknown as BlobPart], { type: arquivo.mime }), arquivo.nome);
+
+  const res = await fetch(url.toString(), { method: 'POST', body: form });
+  const raw = await res.text();
+  let data: { error?: { message: string; code?: number; error_subcode?: number; error_user_msg?: string; fbtrace_id?: string } } & T;
+  try {
+    data = JSON.parse(raw) as typeof data;
+  } catch {
+    throw new Error(`Meta API: resposta não-JSON (HTTP ${res.status}): ${raw.slice(0, 500)}`);
+  }
+  if (data.error) {
+    const e = data.error;
+    throw new Error(
+      `Meta API [${e.code ?? '?'}/${e.error_subcode ?? '?'}]: ${e.message}` +
+        (e.error_user_msg ? ` | user: ${e.error_user_msg}` : '') +
+        ` | trace: ${e.fbtrace_id ?? '-'}`
+    );
+  }
   return data;
 }

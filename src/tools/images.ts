@@ -2,7 +2,7 @@ import { readFileSync } from 'fs';
 import { basename } from 'path';
 import { metaPostForm } from '../meta.js';
 import type { ToolHandlerFn } from './types.js';
-import { ok } from './types.js';
+import { okIn } from './types.js';
 
 const AD_ACCOUNT = () => {
   const id = process.env.META_AD_ACCOUNT_ID;
@@ -42,6 +42,6 @@ export const handlers: Record<string, ToolHandlerFn> = {
     );
 
     const imageData = Object.values(data.images)[0];
-    return ok(JSON.stringify({ hash: imageData.hash, url: imageData.url, filename }, null, 2));
+    return okIn(JSON.stringify({ hash: imageData.hash, url: imageData.url, filename }, null, 2));
   },
 };
