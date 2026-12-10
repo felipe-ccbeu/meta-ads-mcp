@@ -59,6 +59,24 @@ Mantenha o `.mcp.json` fora do git, porque ele guarda o token.
 
 Se faltar `META_ACCESS_TOKEN`, `META_AD_ACCOUNT_ID` ou `META_PAGE_ID`, o servidor não sobe e diz o que falta.
 
+## Como funciona: um programa, uma conta por projeto
+
+- O **programa é um só** (`dist/index.js`, nesta pasta). Todos os produtos usam esse mesmo arquivo.
+- **Quem define a conta é o projeto que chama o programa**, pelo `.mcp.json` dele. Cada projeto passa as suas credenciais de um destes jeitos:
+  - bloco `env` dentro do `.mcp.json` (exemplo acima); ou
+  - `--env-file=<caminho do .env do projeto>` nos `args`, que é o que o CCBEU faz: `node --env-file=D:\ccbeu-ads-claude\.env C:\...\meta-ads-mcp\dist\index.js`.
+- O programa **nunca procura um `.env` sozinho**. Qualquer `.env` solto dentro desta pasta `meta-ads-mcp` **não é usado pelo servidor**. Se existir um, é sobra de algum produto e não vale para nenhum outro.
+- Depois de `npm run build`, os projetos só enxergam o código novo **quando reiniciam a sessão** (o servidor em execução continua com a versão antiga).
+
+### Como testar sem errar de conta
+
+1. **Teste sempre pelas ferramentas do MCP, dentro do projeto do produto** (ex.: na sessão do `D:\ccbeu-ads-claude`). Assim ele já usa as credenciais certas.
+2. **Chame `whoami` primeiro** e confira produto, conta e Página no retorno.
+3. **Não rode o código a partir desta pasta** com `node --env-file=.env ...`: esse `.env` pode ser de outro produto. Foi assim que um teste leu anúncios da conta errada (só leitura, nada foi alterado).
+4. Teste automático (`npm test`) é seguro: usa `fetch` simulado e não fala com a Meta.
+5. Se precisar mesmo rodar um script real, aponte para o `.env` **do produto** (`--env-file=<pasta do produto>\.env`) e confira `whoami` antes de qualquer outra chamada.
+6. Dúvida se uma credencial é do produto certo? Compare só o resultado de `whoami`/`get_account_balance` (nome da conta). Nunca cole token ou ID de conta no chat.
+
 ## Segurança
 
 - **`whoami`**: mostra produto, conta e Página em que o servidor está operando. Use antes de criar ou alterar algo.
