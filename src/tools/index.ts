@@ -5,6 +5,8 @@ import * as ads from './ads.js';
 import * as adsets from './adsets.js';
 import * as images from './images.js';
 import * as videos from './videos.js';
+import * as pixel from './pixel.js';
+import * as creatives from './creatives.js';
 import type { ToolHandlerFn, ToolResult } from './types.js';
 import { err } from './types.js';
 import { CONFIRM_PROP } from '../safety.js';
@@ -28,6 +30,8 @@ export const allDefinitions = [
   ...adsets.definitions,
   ...images.definitions,
   ...videos.definitions,
+  ...pixel.definitions,
+  ...creatives.definitions,
 ].map(withConfirm);
 
 const allHandlers: Record<string, ToolHandlerFn> = {
@@ -38,6 +42,8 @@ const allHandlers: Record<string, ToolHandlerFn> = {
   ...adsets.handlers,
   ...images.handlers,
   ...videos.handlers,
+  ...pixel.handlers,
+  ...creatives.handlers,
 };
 
 export async function dispatch(name: string, args: Record<string, unknown>): Promise<ToolResult> {

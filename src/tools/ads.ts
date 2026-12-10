@@ -1,4 +1,4 @@
-import { metaGet, metaPost, metaPostFieldsWithToken, metaDelete } from '../meta.js';
+import { metaGet, metaGetAll, metaPost, metaPostFieldsWithToken, metaDelete } from '../meta.js';
 import type { ToolHandlerFn } from './types.js';
 import { ok, okIn } from './types.js';
 import { resolveLinkUrl, withUtm, defaultCta, parseUrlTags, defaultUrlTags } from '../config.js';
@@ -256,8 +256,8 @@ export const handlers: Record<string, ToolHandlerFn> = {
       ]);
     }
 
-    const data = await metaGet<{ data: unknown[] }>(`/${AD_ACCOUNT()}/ads`, params);
-    return ok(JSON.stringify(data.data, null, 2));
+    const data = await metaGetAll<unknown>(`/${AD_ACCOUNT()}/ads`, params);
+    return ok(JSON.stringify(data, null, 2));
   },
 
   async get_ad_review(args) {
@@ -268,12 +268,12 @@ export const handlers: Record<string, ToolHandlerFn> = {
       return ok(linhaDeRevisao(ad));
     }
 
-    const data = await metaGet<{ data: AnuncioRevisao[] }>(`/${AD_ACCOUNT()}/ads`, {
+    const data = await metaGetAll<AnuncioRevisao>(`/${AD_ACCOUNT()}/ads`, {
       fields: `id,name,${REVIEW_FIELDS}`,
       filtering: JSON.stringify([{ field: 'effective_status', operator: 'IN', value: STATUS_REVISAO }]),
     });
-    if (!data.data || data.data.length === 0) return ok('Nenhum anúncio reprovado, com problema ou em análise.');
-    return ok(data.data.map(linhaDeRevisao).join('\n'));
+    if (data.length === 0) return ok('Nenhum anúncio reprovado, com problema ou em análise.');
+    return ok(data.map(linhaDeRevisao).join('\n'));
   },
 
   async toggle_ad(args) {

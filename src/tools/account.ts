@@ -1,4 +1,4 @@
-import { metaGet } from '../meta.js';
+import { metaGet, metaGetAll } from '../meta.js';
 import { loadConfig } from '../config.js';
 import type { ToolHandlerFn } from './types.js';
 import { ok } from './types.js';
@@ -21,10 +21,10 @@ export const definitions = [
 export const handlers: Record<string, ToolHandlerFn> = {
   async list_pixels() {
     const cfg = loadConfig();
-    const data = await metaGet<{ data: unknown[] }>(`/${cfg.accountId}/adspixels`, {
+    const data = await metaGetAll<unknown>(`/${cfg.accountId}/adspixels`, {
       fields: 'id,name,last_fired_time,is_unavailable',
     });
-    return ok(JSON.stringify(data.data, null, 2));
+    return ok(JSON.stringify(data, null, 2));
   },
 
   async whoami() {

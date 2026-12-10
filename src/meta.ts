@@ -27,6 +27,33 @@ export async function metaGet<T = unknown>(
   return data;
 }
 
+/** Teto de itens por listagem paginada: evita laço infinito se a Meta repetir o cursor. */
+const MAX_PAGINADO = 5000;
+
+/**
+ * Lista completa de uma edge da Meta: segue `paging.cursors.after` até acabar (a Meta devolve só 25 itens por
+ * página por padrão, então um único GET cortaria a lista). Usa o cursor, não `paging.next`, para o token
+ * continuar só no cabeçalho.
+ */
+export async function metaGetAll<T = unknown>(
+  path: string,
+  params: Record<string, string> = {}
+): Promise<T[]> {
+  const itens: T[] = [];
+  let after: string | undefined;
+  do {
+    const pagina = await metaGet<{ data?: T[]; paging?: { cursors?: { after?: string }; next?: string } }>(path, {
+      limit: '100',
+      ...params,
+      ...(after ? { after } : {}),
+    });
+    itens.push(...(pagina.data ?? []));
+    const proximo = pagina.paging?.next ? pagina.paging.cursors?.after : undefined;
+    after = proximo && proximo !== after ? proximo : undefined;
+  } while (after && itens.length < MAX_PAGINADO);
+  return itens;
+}
+
 export async function metaPost<T = unknown>(
   path: string,
   body: Record<string, unknown>

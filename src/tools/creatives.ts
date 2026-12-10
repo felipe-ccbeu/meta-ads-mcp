@@ -1,0 +1,362 @@
+// Criativos dos anúncios: lista os arquivos (imagens, vídeos, cartões de carrossel) e baixa para uma pasta local.
+// Só LÊ da Meta (GET). Quem grava é o disco local, na pasta informada em `output_dir`.
+import { createWriteStream, existsSync, mkdirSync, statSync, unlinkSync } from 'node:fs';
+import { isAbsolute, join, resolve } from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { metaGet, metaGetAll } from '../meta.js';
+import { loadConfig } from '../config.js';
+import { requireNumericId } from '../safety.js';
+import type { ToolHandlerFn } from './types.js';
+import { ok } from './types.js';
+
+type Obj = Record<string, unknown>;
+const obj = (v: unknown): Obj => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Obj) : {});
+const arr = (v: unknown): Obj[] => (Array.isArray(v) ? v.map(obj) : []);
+const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined);
+
+interface Ref {
+  id: string;
+  rotulo: string;
+}
+
+export interface RefsCriativo {
+  /** image_hash: vira a URL em tamanho original via /adimages. */
+  hashes: Ref[];
+  /** video_id: vira o arquivo .mp4 via campo `source`. */
+  videos: Ref[];
+  /** Endereço direto de imagem (anúncios que não usam hash). */
+  urls: Ref[];
+  /** Post que o anúncio reaproveita (quando não há object_story_spec). */
+  postId?: string;
+}
+
+function junta(lista: Ref[], id: unknown, rotulo: string): void {
+  const v = str(id);
+  if (v && !lista.some((r) => r.id === v)) lista.push({ id: v, rotulo });
+}
+
+/** Acha, sem rede, tudo o que o criativo referencia: imagens, vídeos e cartões de carrossel. */
+export function extractRefs(criativo: unknown): RefsCriativo {
+  const c = obj(criativo);
+  const r: RefsCriativo = { hashes: [], videos: [], urls: [] };
+
+  const spec = obj(c.object_story_spec);
+  const link = obj(spec.link_data);
+  junta(r.hashes, link.image_hash, 'imagem');
+  junta(r.urls, link.picture, 'imagem');
+  arr(link.child_attachments).forEach((cartao, i) => {
+    const rotulo = `cartao ${i + 1}`;
+    junta(r.hashes, cartao.image_hash, rotulo);
+    junta(r.videos, cartao.video_id, rotulo);
+    junta(r.urls, cartao.picture, rotulo);
+  });
+  const foto = obj(spec.photo_data);
+  junta(r.hashes, foto.image_hash, 'imagem');
+  junta(r.urls, foto.url, 'imagem');
+  // video_data: baixamos o vídeo; a capa (image_hash/image_url do video_data) é só miniatura e fica de fora.
+  junta(r.videos, obj(spec.video_data).video_id, 'video');
+
+  const feed = obj(c.asset_feed_spec);
+  arr(feed.images).forEach((im, i) => junta(r.hashes, im.hash, `variacao ${i + 1}`));
+  arr(feed.videos).forEach((v, i) => junta(r.videos, v.video_id, `variacao ${i + 1}`));
+
+  junta(r.videos, c.video_id, 'video');
+  junta(r.hashes, c.image_hash, 'imagem');
+  if (r.hashes.length === 0 && r.urls.length === 0 && r.videos.length === 0) junta(r.urls, c.image_url, 'imagem');
+
+  r.postId = str(c.effective_object_story_id) ?? str(c.object_story_id);
+  return r;
+}
+
+export interface Arquivo {
+  tipo: 'imagem' | 'video' | 'miniatura';
+  rotulo: string;
+  url?: string;
+  largura?: number;
+  altura?: number;
+  duracao_s?: number;
+  /** Preenchidos só ao baixar. */
+  arquivo?: string;
+  bytes?: number;
+  erro?: string;
+}
+
+export interface AnuncioArquivos {
+  ad_id: string;
+  ad_name: string;
+  arquivos: Arquivo[];
+  avisos: string[];
+}
+
+const CREATIVE_FIELDS =
+  'creative{id,image_hash,image_url,thumbnail_url,video_id,object_story_id,effective_object_story_id,object_story_spec,asset_feed_spec}';
+const AD_FIELDS = `id,name,effective_status,adset_id,campaign_id,${CREATIVE_FIELDS}`;
+
+function mensagem(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+/** image_hash → endereço original, em lotes, pela biblioteca de imagens da conta. */
+async function urlsDasImagens(hashes: string[]): Promise<Map<string, { url: string; largura?: number; altura?: number }>> {
+  const cfg = loadConfig();
+  const mapa = new Map<string, { url: string; largura?: number; altura?: number }>();
+  for (let i = 0; i < hashes.length; i += 50) {
+    const lote = hashes.slice(i, i + 50);
+    const itens = await metaGetAll<{ hash?: string; url?: string; width?: number; height?: number }>(
+      `/${cfg.accountId}/adimages`,
+      { hashes: JSON.stringify(lote), fields: 'hash,url,width,height' }
+    );
+    for (const it of itens) {
+      if (it.hash && it.url) mapa.set(it.hash, { url: it.url, largura: it.width, altura: it.height });
+    }
+  }
+  return mapa;
+}
+
+/** video_id → arquivo .mp4 (campo `source`). */
+async function dadosDoVideo(videoId: string): Promise<{ url?: string; duracao_s?: number; erro?: string }> {
+  try {
+    const v = await metaGet<{ source?: string; length?: number }>(`/${videoId}`, { fields: 'source,length' });
+    if (!v.source) return { erro: 'a Meta não devolveu o arquivo do vídeo (campo source vazio; falta permissão ou o vídeo não é da conta)' };
+    return { url: v.source, duracao_s: v.length };
+  } catch (e) {
+    return { erro: mensagem(e) };
+  }
+}
+
+/** Anúncio que reaproveita um post: lê as mídias do post (imagens, vídeos e cartões). */
+async function refsDoPost(postId: string): Promise<{ refs: RefsCriativo; aviso?: string }> {
+  const refs: RefsCriativo = { hashes: [], videos: [], urls: [] };
+  try {
+    const post = await metaGet<{ attachments?: { data?: Obj[] } }>(`/${postId}`, {
+      fields: 'attachments{media_type,type,target{id},media{image{src}},subattachments{media_type,type,target{id},media{image{src}}}}',
+    });
+    const olha = (a: Obj, rotulo: string): void => {
+      const tipo = `${str(a.media_type) ?? ''} ${str(a.type) ?? ''}`.toLowerCase();
+      if (tipo.includes('video')) junta(refs.videos, obj(a.target).id, rotulo);
+      else junta(refs.urls, obj(obj(obj(a.media).image)).src, rotulo);
+    };
+    for (const a of post.attachments?.data ?? []) {
+      const filhos = arr(obj(a.subattachments).data);
+      if (filhos.length) filhos.forEach((f, i) => olha(f, `cartao ${i + 1}`));
+      else olha(a, 'midia do post');
+    }
+    return { refs };
+  } catch (e) {
+    return { refs, aviso: `não consegui ler o post ${postId} (${mensagem(e)})` };
+  }
+}
+
+/** Resolve os anúncios em arquivos (com endereço), sem baixar nada. */
+export async function resolverArquivos(ads: Obj[]): Promise<AnuncioArquivos[]> {
+  const refsPorAd = new Map<string, { refs: RefsCriativo; avisos: string[] }>();
+  for (const ad of ads) {
+    const id = String(ad.id);
+    const refs = extractRefs(ad.creative);
+    const avisos: string[] = [];
+    const vazio = refs.hashes.length + refs.videos.length + refs.urls.length === 0;
+    if (vazio && refs.postId) {
+      const post = await refsDoPost(refs.postId);
+      if (post.aviso) avisos.push(post.aviso);
+      refs.hashes.push(...post.refs.hashes);
+      refs.videos.push(...post.refs.videos);
+      refs.urls.push(...post.refs.urls);
+    }
+    refsPorAd.set(id, { refs, avisos });
+  }
+
+  const todosHashes = [...new Set([...refsPorAd.values()].flatMap((x) => x.refs.hashes.map((h) => h.id)))];
+  const imagens = todosHashes.length ? await urlsDasImagens(todosHashes) : new Map();
+
+  const saida: AnuncioArquivos[] = [];
+  for (const ad of ads) {
+    const id = String(ad.id);
+    const { refs, avisos } = refsPorAd.get(id)!;
+    const arquivos: Arquivo[] = [];
+
+    for (const h of refs.hashes) {
+      const im = imagens.get(h.id);
+      arquivos.push(
+        im
+          ? { tipo: 'imagem', rotulo: h.rotulo, url: im.url, largura: im.largura, altura: im.altura }
+          : { tipo: 'imagem', rotulo: h.rotulo, erro: `image_hash ${h.id} não está na biblioteca de imagens da conta` }
+      );
+    }
+    for (const u of refs.urls) arquivos.push({ tipo: 'imagem', rotulo: u.rotulo, url: u.id });
+    for (const v of refs.videos) {
+      const d = await dadosDoVideo(v.id);
+      arquivos.push({ tipo: 'video', rotulo: v.rotulo, url: d.url, duracao_s: d.duracao_s, erro: d.erro });
+    }
+
+    if (arquivos.length === 0) {
+      const mini = str(obj(ad.creative).thumbnail_url);
+      if (mini) {
+        arquivos.push({ tipo: 'miniatura', rotulo: 'miniatura', url: mini });
+        avisos.push('só a miniatura (baixa resolução) está disponível para este anúncio');
+      } else {
+        avisos.push('nenhum arquivo encontrado neste criativo');
+      }
+    }
+    saida.push({ ad_id: id, ad_name: String(ad.name ?? ''), arquivos, avisos });
+  }
+  return saida;
+}
+
+const HOSTS_PERMITIDOS = ['.fbcdn.net', '.facebook.com', '.fbsbx.com', '.cdninstagram.com'];
+
+/** Só baixa de endereços da própria Meta, em https. */
+export function hostPermitido(endereco: string): boolean {
+  try {
+    const u = new URL(endereco);
+    return u.protocol === 'https:' && HOSTS_PERMITIDOS.some((h) => u.hostname === h.slice(1) || u.hostname.endsWith(h));
+  } catch {
+    return false;
+  }
+}
+
+const EXTENSOES: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'video/mp4': 'mp4',
+  'video/quicktime': 'mov',
+};
+
+function extensao(contentType: string | null, endereco: string, tipo: Arquivo['tipo']): string {
+  const mime = (contentType ?? '').split(';')[0].trim().toLowerCase();
+  if (EXTENSOES[mime]) return EXTENSOES[mime];
+  const doEndereco = /\.([a-z0-9]{2,4})(?:\?|$)/i.exec(new URL(endereco).pathname + '?')?.[1]?.toLowerCase();
+  if (doEndereco && ['jpg', 'jpeg', 'png', 'webp', 'gif', 'mp4', 'mov'].includes(doEndereco)) return doEndereco;
+  return tipo === 'video' ? 'mp4' : 'jpg';
+}
+
+const slug = (s: string): string => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase();
+
+/** Baixa um arquivo para `pasta`. O token da Meta NÃO é enviado (os endereços já vêm assinados). */
+async function baixar(a: Arquivo, pasta: string, base: string, maxBytes: number): Promise<void> {
+  if (!a.url) return;
+  if (!hostPermitido(a.url)) {
+    a.erro = 'endereço fora dos domínios da Meta: não baixei';
+    return;
+  }
+  try {
+    const res = await fetch(a.url);
+    if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+    const tamanho = Number(res.headers.get('content-length') ?? 0);
+    if (tamanho > maxBytes) throw new Error(`arquivo de ${(tamanho / 1048576).toFixed(1)} MB passa do limite de ${(maxBytes / 1048576).toFixed(0)} MB`);
+    const destino = join(pasta, `${base}.${extensao(res.headers.get('content-type'), a.url, a.tipo)}`);
+    await pipeline(Readable.fromWeb(res.body as never), createWriteStream(destino));
+    const bytes = statSync(destino).size;
+    if (bytes > maxBytes) {
+      unlinkSync(destino);
+      throw new Error(`arquivo passou do limite de ${(maxBytes / 1048576).toFixed(0)} MB`);
+    }
+    a.arquivo = destino;
+    a.bytes = bytes;
+  } catch (e) {
+    a.erro = `falha ao baixar: ${mensagem(e)}`;
+  }
+}
+
+async function anunciosAlvo(args: Record<string, unknown>): Promise<Obj[]> {
+  const { ad_id, adset_id, campaign_id, status = 'ACTIVE', max_ads = 100 } = args as {
+    ad_id?: string;
+    adset_id?: string;
+    campaign_id?: string;
+    status?: string;
+    max_ads?: number;
+  };
+  const alvos = [ad_id, adset_id, campaign_id].filter((v) => v !== undefined);
+  if (alvos.length > 1) throw new Error('Informe apenas um entre ad_id, adset_id e campaign_id (ou nenhum, para a conta toda).');
+
+  if (ad_id) return [await metaGet<Obj>(`/${requireNumericId(ad_id, 'ad_id')}`, { fields: AD_FIELDS })];
+
+  const cfg = loadConfig();
+  const raiz = adset_id ? requireNumericId(adset_id, 'adset_id') : campaign_id ? requireNumericId(campaign_id, 'campaign_id') : cfg.accountId;
+  const params: Record<string, string> = { fields: AD_FIELDS };
+  if (status !== 'ALL') params['filtering'] = JSON.stringify([{ field: 'effective_status', operator: 'IN', value: [status] }]);
+  const ads = await metaGetAll<Obj>(`/${raiz}/ads`, params);
+  if (ads.length > max_ads) {
+    throw new Error(
+      `${ads.length} anúncios encontrados, mais que max_ads (${max_ads}). Filtre por campaign_id, adset_id ou ad_id, ou aumente max_ads.`
+    );
+  }
+  return ads;
+}
+
+const ALVO_PROPS = {
+  ad_id: { type: 'string', description: 'ID de um anúncio específico' },
+  adset_id: { type: 'string', description: 'ID do conjunto (todos os anúncios dele)' },
+  campaign_id: { type: 'string', description: 'ID da campanha (todos os anúncios dela)' },
+  status: {
+    type: 'string',
+    enum: ['ACTIVE', 'PAUSED', 'PENDING_REVIEW', 'IN_PROCESS', 'DISAPPROVED', 'WITH_ISSUES', 'ALL'],
+    description: 'Filtro de status quando não há ad_id. Padrão: ACTIVE (anúncios rodando)',
+  },
+  max_ads: { type: 'number', description: 'Máximo de anúncios por chamada. Padrão: 100' },
+};
+
+export const definitions = [
+  {
+    name: 'get_ad_creative_assets',
+    description:
+      'Lista os arquivos de criativo dos anúncios (imagens, vídeos e cada cartão de carrossel) com endereço de download, tamanho e duração. Sem ad_id/adset_id/campaign_id, traz os anúncios ATIVOS da conta. Só lê. Os endereços expiram em horas.',
+    inputSchema: { type: 'object', properties: { ...ALVO_PROPS }, required: [] },
+  },
+  {
+    name: 'download_ad_creatives',
+    description:
+      'Baixa para uma pasta local as imagens, os vídeos (.mp4) e os cartões de carrossel dos anúncios (por padrão, os ATIVOS). Cria uma subpasta por anúncio. Só lê da Meta; grava arquivos apenas em output_dir.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        output_dir: { type: 'string', description: 'Caminho absoluto da pasta onde salvar (é criada se não existir).' },
+        ...ALVO_PROPS,
+      },
+      required: ['output_dir'],
+    },
+  },
+];
+
+export const handlers: Record<string, ToolHandlerFn> = {
+  async get_ad_creative_assets(args) {
+    const ads = await anunciosAlvo(args);
+    if (ads.length === 0) return ok('Nenhum anúncio encontrado para esse filtro.');
+    return ok(JSON.stringify(await resolverArquivos(ads), null, 2));
+  },
+
+  async download_ad_creatives(args) {
+    const { output_dir } = args as { output_dir?: string };
+    if (!output_dir || !isAbsolute(output_dir)) throw new Error('output_dir deve ser um caminho absoluto, ex.: C:\\criativos.');
+    const raiz = resolve(output_dir);
+
+    const ads = await anunciosAlvo(args);
+    if (ads.length === 0) return ok('Nenhum anúncio encontrado para esse filtro.');
+    const resolvidos = await resolverArquivos(ads);
+
+    const cfg = loadConfig();
+    const limiteVideo = cfg.maxVideoMb * 1024 * 1024;
+    const limiteImagem = 50 * 1024 * 1024;
+
+    for (const ad of resolvidos) {
+      const pasta = join(raiz, ad.ad_id);
+      if (ad.arquivos.some((a) => a.url) && !existsSync(pasta)) mkdirSync(pasta, { recursive: true });
+      let n = 0;
+      for (const a of ad.arquivos) {
+        n += 1;
+        const base = `${String(n).padStart(2, '0')}-${a.tipo}-${slug(a.rotulo) || 'arquivo'}`;
+        await baixar(a, pasta, base, a.tipo === 'video' ? limiteVideo : limiteImagem);
+        delete a.url; // endereço assinado não precisa ficar no resultado de um download
+      }
+    }
+
+    const baixados = resolvidos.flatMap((r) => r.arquivos).filter((a) => a.arquivo).length;
+    const falhas = resolvidos.flatMap((r) => r.arquivos).filter((a) => a.erro).length;
+    return ok(
+      `${baixados} arquivo(s) baixado(s), ${falhas} com problema, em ${raiz}\n` + JSON.stringify(resolvidos, null, 2)
+    );
+  },
+};

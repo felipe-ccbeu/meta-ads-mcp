@@ -73,6 +73,11 @@ Se faltar `META_ACCESS_TOKEN`, `META_AD_ACCOUNT_ID` ou `META_PAGE_ID`, o servido
 |---|---|---|
 | Conta | `whoami` | Produto, conta e Página em uso (só leitura) |
 | | `list_pixels` | Pixels da conta: ID, nome e último disparo (só leitura) |
+| Pixel e sinais | `get_pixel_stats` | Eventos recebidos pelo pixel (por evento, página, origem navegador/servidor etc.), últimos 7 dias (só leitura) |
+| | `get_dataset_quality` | Event Match Quality por evento, cobertura, deduplicação e frescor (só leitura; pode exigir permissões do token) |
+| | `get_pixel_integration_quality` | Qualidade da integração da Conversions API (só leitura) |
+| | `get_pixel_setup_quality` | Feedback da Meta sobre a configuração da CAPI (só leitura; pode exigir acesso especial) |
+| | `get_owned_domains` | Domínios do Business Manager, para conferir verificação (só leitura) |
 | Públicos | `search_targeting` | Busca IDs de interesses, cargos, empregadores e comportamentos (só leitura) |
 | | `list_audiences` | Públicos personalizados da conta, com tamanho aproximado (só leitura) |
 | Campanhas | `create_campaign` | Cria campanha (pausada por padrão) |
@@ -95,6 +100,8 @@ Se faltar `META_ACCESS_TOKEN`, `META_AD_ACCOUNT_ID` ou `META_PAGE_ID`, o servido
 | Mídia | `upload_image` | Envia imagem local e devolve o `image_hash` |
 | | `upload_video` | Envia vídeo (`.mp4`/`.mov` local ou `file_url`) e devolve o `video_id` |
 | | `get_video_status` | Estado do processamento do vídeo (`processing`, `ready`, `error`) |
+| | `get_ad_creative_assets` | Lista os arquivos dos criativos (imagens, vídeos, cada cartão de carrossel) com endereço de download (só leitura) |
+| | `download_ad_creatives` | Baixa imagens, vídeos `.mp4` e cartões de carrossel para uma pasta local, uma subpasta por anúncio (só lê da Meta) |
 
 Placements: `feed`, `story`, `reels` ou `all` (Instagram).
 Valores de orçamento são em **centavos** (mínimo 1500 = R$ 15,00).
@@ -113,6 +120,17 @@ Valores de orçamento são em **centavos** (mínimo 1500 = R$ 15,00).
 - `lifetime_budget` (centavos) é o orçamento **total** até `end_time`; exige `end_time` e não pode ser usado junto com `daily_budget`. No `create_adset`, informe `daily_budget` **ou** `lifetime_budget`.
 - O mínimo (R$15/dia) e o `MAX_DAILY_BUDGET` valem para o equivalente diário (`lifetime_budget` ÷ dias até `end_time`).
 - `get_adsets` mostra `start_time`, `end_time`, `lifetime_budget` e `budget_remaining`.
+
+### Baixar criativos (`get_ad_creative_assets`, `download_ad_creatives`)
+
+- Sem filtro, pegam os anúncios **ATIVOS** da conta. Filtros: `ad_id`, `adset_id` ou `campaign_id` (só um), `status` e `max_ads` (padrão 100; acima disso, filtre).
+- Imagem: vem da biblioteca de imagens da conta, em tamanho original. Vídeo: o arquivo `.mp4` (campo `source`). Carrossel: um arquivo por cartão. Anúncio que reaproveita um post: lê as mídias do post; se não conseguir, devolve só a miniatura e um aviso.
+- `download_ad_creatives` exige `output_dir` (caminho absoluto) e grava em `<output_dir>/<ad_id>/NN-tipo-rotulo.ext`. Só baixa de domínios da Meta (https) e não envia o token ao CDN. Vídeo respeita `MAX_VIDEO_MB`; imagem, 50 MB.
+- Os endereços da Meta expiram em horas: baixe logo depois de listar.
+
+### Listagens completas
+
+- `get_campaigns`, `get_adsets`, `list_ads`, `get_ad_review`, `list_audiences`, `list_pixels` e `get_ad_insights` seguem a paginação da Meta (100 por página, até 5000 itens). Antes, paravam nos 25 primeiros.
 
 ### Aprovação dos anúncios
 

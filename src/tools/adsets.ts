@@ -1,4 +1,4 @@
-import { metaGet, metaPostFieldsWithToken, metaDelete } from '../meta.js';
+import { metaGet, metaGetAll, metaPostFieldsWithToken, metaDelete } from '../meta.js';
 import type { ToolHandlerFn } from './types.js';
 import { ok, okIn } from './types.js';
 import { defaultCountries } from '../config.js';
@@ -113,7 +113,7 @@ export const definitions = [
   },
   {
     name: 'get_adsets',
-    description: 'Lista Ad Sets de uma campanha ou da conta inteira, com status, orçamento e placement.',
+    description: 'Lista Ad Sets de uma campanha ou da conta inteira, com status, orçamento, placement e promoted_object (pixel e evento de conversão, Página, etc.).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -268,10 +268,10 @@ export const handlers: Record<string, ToolHandlerFn> = {
   async get_adsets(args) {
     const { campaign_id } = args as { campaign_id?: string };
     const path = campaign_id ? `/${campaign_id}/adsets` : `/${AD_ACCOUNT()}/adsets`;
-    const data = await metaGet<{ data: unknown[] }>(path, {
-      fields: 'id,name,status,daily_budget,lifetime_budget,budget_remaining,start_time,end_time,optimization_goal,billing_event,targeting',
+    const data = await metaGetAll<unknown>(path, {
+      fields: 'id,name,status,daily_budget,lifetime_budget,budget_remaining,start_time,end_time,optimization_goal,billing_event,promoted_object,attribution_spec,targeting',
     });
-    return ok(JSON.stringify(data.data, null, 2));
+    return ok(JSON.stringify(data, null, 2));
   },
 
   async create_adset(args) {

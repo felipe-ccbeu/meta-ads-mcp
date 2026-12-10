@@ -1,4 +1,4 @@
-import { metaGet, metaPost, metaPostFields, metaDelete } from '../meta.js';
+import { metaGet, metaGetAll, metaPost, metaPostFields, metaDelete } from '../meta.js';
 import type { ToolHandlerFn } from './types.js';
 import { ok, okIn } from './types.js';
 import { requireConfirm, requireNumericId } from '../safety.js';
@@ -142,11 +142,11 @@ export const handlers: Record<string, ToolHandlerFn> = {
   },
 
   async get_campaigns() {
-    const data = await metaGet<{ data: unknown[] }>(
+    const data = await metaGetAll<unknown>(
       `/${AD_ACCOUNT()}/campaigns`,
       { fields: 'id,name,status,objective,created_time,daily_budget,lifetime_budget' }
     );
-    return ok(JSON.stringify(data.data, null, 2));
+    return ok(JSON.stringify(data, null, 2));
   },
 
   async get_campaign_insights(args) {
@@ -200,9 +200,9 @@ export const handlers: Record<string, ToolHandlerFn> = {
     }
 
     const alvo = ad_id ?? adset_id ?? campaign_id ?? AD_ACCOUNT();
-    const data = await metaGet<{ data: unknown[] }>(`/${alvo}/insights`, params);
-    if (!data.data || data.data.length === 0) return ok('Sem dados no período.');
-    return ok(JSON.stringify(data.data, null, 2));
+    const data = await metaGetAll<unknown>(`/${alvo}/insights`, params);
+    if (data.length === 0) return ok('Sem dados no período.');
+    return ok(JSON.stringify(data, null, 2));
   },
 
   async delete_campaign(args) {

@@ -1,4 +1,4 @@
-import { metaGet } from '../meta.js';
+import { metaGet, metaGetAll } from '../meta.js';
 import { loadConfig } from '../config.js';
 import type { ToolHandlerFn } from './types.js';
 import { ok } from './types.js';
@@ -86,10 +86,9 @@ export const handlers: Record<string, ToolHandlerFn> = {
 
   async list_audiences() {
     const cfg = loadConfig();
-    const data = await metaGet<{ data: unknown[] }>(`/${cfg.accountId}/customaudiences`, {
+    const data = await metaGetAll<unknown>(`/${cfg.accountId}/customaudiences`, {
       fields: 'id,name,subtype,approximate_count_lower_bound,approximate_count_upper_bound,delivery_status',
-      limit: '100',
     });
-    return ok(JSON.stringify(data.data, null, 2));
+    return ok(JSON.stringify(data, null, 2));
   },
 };
