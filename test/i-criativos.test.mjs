@@ -65,7 +65,7 @@ test('I2 extractRefs: imagem simples, carrossel, vídeo e feed dinâmico', async
   const { extractRefs } = await loadCreatives();
 
   const simples = extractRefs({ object_story_spec: { link_data: { image_hash: 'h1' } } });
-  assert.deepEqual(simples.hashes, [{ id: 'h1', rotulo: 'imagem' }]);
+  assert.deepEqual(simples.hashes, [{ id: 'h1', rotulo: 'imagem', fonte: 'link_data' }]);
 
   const carrossel = extractRefs({
     object_story_spec: {
@@ -73,10 +73,10 @@ test('I2 extractRefs: imagem simples, carrossel, vídeo e feed dinâmico', async
     },
   });
   assert.deepEqual(carrossel.hashes.map((h) => h.rotulo), ['cartao 1', 'cartao 2']);
-  assert.deepEqual(carrossel.videos, [{ id: '77', rotulo: 'cartao 3' }]);
+  assert.deepEqual(carrossel.videos, [{ id: '77', rotulo: 'cartao 3', fonte: 'carrossel' }]);
 
   const video = extractRefs({ object_story_spec: { video_data: { video_id: '55', image_hash: 'capa' } } });
-  assert.deepEqual(video.videos, [{ id: '55', rotulo: 'video' }]);
+  assert.deepEqual(video.videos, [{ id: '55', rotulo: 'video', fonte: 'video_data' }]);
   assert.equal(video.hashes.length, 0, 'capa do vídeo não é baixada');
 
   const feed = extractRefs({ asset_feed_spec: { images: [{ hash: 'x' }], videos: [{ video_id: '9' }] } });

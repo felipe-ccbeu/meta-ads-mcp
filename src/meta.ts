@@ -7,18 +7,23 @@ function token(): string {
 }
 
 // O token nunca vai na URL (ela aparece em logs): GET/DELETE usam o cabeçalho; POST usa o corpo.
-function authHeader(): Record<string, string> {
-  return { Authorization: `Bearer ${token()}` };
+function authHeader(t: string = token()): Record<string, string> {
+  return { Authorization: `Bearer ${t}` };
 }
 
+/**
+ * GET na Graph API. `opcoes.token` troca o token de anúncios por outro (ex.: o token da Página, para ler vídeos e
+ * posts da Página); ele também vai só no cabeçalho.
+ */
 export async function metaGet<T = unknown>(
   path: string,
-  params: Record<string, string> = {}
+  params: Record<string, string> = {},
+  opcoes: { token?: string } = {}
 ): Promise<T> {
   const url = new URL(`${BASE}${path}`);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
 
-  const res = await fetch(url.toString(), { headers: authHeader() });
+  const res = await fetch(url.toString(), { headers: authHeader(opcoes.token ?? token()) });
   const data = (await res.json()) as { error?: { message: string; code?: number; error_subcode?: number; fbtrace_id?: string } } & T;
   if (data.error) {
     const e = data.error;

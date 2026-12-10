@@ -18,6 +18,8 @@ const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v 
 interface Ref {
   id: string;
   rotulo: string;
+  /** De onde o ID saiu (ex.: video_data, criativo, post), para o diagnóstico. */
+  fonte: string;
 }
 
 export interface RefsCriativo {
@@ -29,11 +31,15 @@ export interface RefsCriativo {
   urls: Ref[];
   /** Post que o anúncio reaproveita (quando não há object_story_spec). */
   postId?: string;
+  /** Mídia do Instagram por trás do anúncio (reserva quando o vídeo/post da Página não pode ser lido). */
+  igMediaId?: string;
+  /** ID do criativo (para pedir a miniatura em tamanho maior). */
+  creativeId?: string;
 }
 
-function junta(lista: Ref[], id: unknown, rotulo: string): void {
+function junta(lista: Ref[], id: unknown, rotulo: string, fonte: string): void {
   const v = str(id);
-  if (v && !lista.some((r) => r.id === v)) lista.push({ id: v, rotulo });
+  if (v && !lista.some((r) => r.id === v)) lista.push({ id: v, rotulo, fonte });
 }
 
 /** Acha, sem rede, tudo o que o criativo referencia: imagens, vídeos e cartões de carrossel. */
@@ -43,35 +49,40 @@ export function extractRefs(criativo: unknown): RefsCriativo {
 
   const spec = obj(c.object_story_spec);
   const link = obj(spec.link_data);
-  junta(r.hashes, link.image_hash, 'imagem');
-  junta(r.urls, link.picture, 'imagem');
+  junta(r.hashes, link.image_hash, 'imagem', 'link_data');
+  junta(r.urls, link.picture, 'imagem', 'link_data');
   arr(link.child_attachments).forEach((cartao, i) => {
     const rotulo = `cartao ${i + 1}`;
-    junta(r.hashes, cartao.image_hash, rotulo);
-    junta(r.videos, cartao.video_id, rotulo);
-    junta(r.urls, cartao.picture, rotulo);
+    junta(r.hashes, cartao.image_hash, rotulo, 'carrossel');
+    junta(r.videos, cartao.video_id, rotulo, 'carrossel');
+    junta(r.urls, cartao.picture, rotulo, 'carrossel');
   });
   const foto = obj(spec.photo_data);
-  junta(r.hashes, foto.image_hash, 'imagem');
-  junta(r.urls, foto.url, 'imagem');
+  junta(r.hashes, foto.image_hash, 'imagem', 'photo_data');
+  junta(r.urls, foto.url, 'imagem', 'photo_data');
   // video_data: baixamos o vídeo; a capa (image_hash/image_url do video_data) é só miniatura e fica de fora.
-  junta(r.videos, obj(spec.video_data).video_id, 'video');
+  junta(r.videos, obj(spec.video_data).video_id, 'video', 'video_data');
 
   const feed = obj(c.asset_feed_spec);
-  arr(feed.images).forEach((im, i) => junta(r.hashes, im.hash, `variacao ${i + 1}`));
-  arr(feed.videos).forEach((v, i) => junta(r.videos, v.video_id, `variacao ${i + 1}`));
+  arr(feed.images).forEach((im, i) => junta(r.hashes, im.hash, `variacao ${i + 1}`, 'asset_feed_spec'));
+  arr(feed.videos).forEach((v, i) => junta(r.videos, v.video_id, `variacao ${i + 1}`, 'asset_feed_spec'));
 
-  junta(r.videos, c.video_id, 'video');
-  junta(r.hashes, c.image_hash, 'imagem');
-  if (r.hashes.length === 0 && r.urls.length === 0 && r.videos.length === 0) junta(r.urls, c.image_url, 'imagem');
+  junta(r.videos, c.video_id, 'video', 'criativo');
+  junta(r.hashes, c.image_hash, 'imagem', 'criativo');
+  if (r.hashes.length === 0 && r.urls.length === 0 && r.videos.length === 0) junta(r.urls, c.image_url, 'imagem', 'criativo');
 
   r.postId = str(c.effective_object_story_id) ?? str(c.object_story_id);
+  r.igMediaId = str(c.effective_instagram_media_id) ?? str(c.source_instagram_media_id);
+  r.creativeId = str(c.id);
   return r;
 }
 
 export interface Arquivo {
   tipo: 'imagem' | 'video' | 'miniatura';
   rotulo: string;
+  /** ID na Meta (video_id, image_hash, post ou mídia do Instagram) e de onde ele saiu: ajudam a diagnosticar erros. */
+  id?: string;
+  fonte?: string;
   url?: string;
   largura?: number;
   altura?: number;
@@ -90,11 +101,62 @@ export interface AnuncioArquivos {
 }
 
 const CREATIVE_FIELDS =
-  'creative{id,image_hash,image_url,thumbnail_url,video_id,object_story_id,effective_object_story_id,object_story_spec,asset_feed_spec}';
+  'creative{id,image_hash,image_url,thumbnail_url,video_id,object_story_id,effective_object_story_id,' +
+  'effective_instagram_media_id,source_instagram_media_id,object_story_spec,asset_feed_spec}';
 const AD_FIELDS = `id,name,effective_status,adset_id,campaign_id,${CREATIVE_FIELDS}`;
+
+/** Lado da miniatura pedida quando nada mais pôde ser lido. */
+const LADO_MINIATURA = '1080';
 
 function mensagem(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
+}
+
+/**
+ * Leituras da Meta de uma rodada. Vídeos e posts publicados na Página só saem com o token da própria Página:
+ * com o token de anúncios a Meta responde (#10) ou (#100). Então cada leitura tenta primeiro o token de anúncios
+ * e, se falhar, pede uma vez o token da Página (GET /{META_PAGE_ID}?fields=access_token) e tenta de novo.
+ * O token da Página fica só na memória desta rodada e nunca entra no resultado.
+ */
+class LeitorMeta {
+  private pagina?: Promise<{ token?: string; erro?: string }>;
+
+  private tokenDaPagina(): Promise<{ token?: string; erro?: string }> {
+    this.pagina ??= (async () => {
+      const pageId = process.env.META_PAGE_ID?.trim() ?? '';
+      if (!/^\d+$/.test(pageId)) return { erro: 'META_PAGE_ID ausente ou inválido' };
+      try {
+        const p = await metaGet<{ access_token?: string }>(`/${pageId}`, { fields: 'access_token' });
+        return p.access_token
+          ? { token: p.access_token }
+          : { erro: 'a Meta não devolveu o token da Página (o token precisa ter acesso à Página e pages_read_engagement)' };
+      } catch (e) {
+        return { erro: mensagem(e) };
+      }
+    })();
+    return this.pagina;
+  }
+
+  /** GET com o token de anúncios; se falhar ou vier sem o que precisamos, repete com o token da Página. */
+  async get<T>(path: string, params: Record<string, string>, valido: (r: T) => boolean): Promise<{ dado?: T; erro?: string }> {
+    let primeiro: string;
+    try {
+      const r = await metaGet<T>(path, params);
+      if (valido(r)) return { dado: r };
+      primeiro = 'resposta sem o arquivo';
+    } catch (e) {
+      primeiro = mensagem(e);
+    }
+    const pg = await this.tokenDaPagina();
+    if (!pg.token) return { erro: `${primeiro} || token da Página indisponível: ${pg.erro}` };
+    try {
+      const r = await metaGet<T>(path, params, { token: pg.token });
+      if (valido(r)) return { dado: r };
+      return { erro: `${primeiro} || com o token da Página: resposta sem o arquivo` };
+    } catch (e) {
+      return { erro: `${primeiro} || com o token da Página: ${mensagem(e)}` };
+    }
+  }
 }
 
 /** image_hash → endereço original, em lotes, pela biblioteca de imagens da conta. */
@@ -114,42 +176,77 @@ async function urlsDasImagens(hashes: string[]): Promise<Map<string, { url: stri
   return mapa;
 }
 
-/** video_id → arquivo .mp4 (campo `source`). */
-async function dadosDoVideo(videoId: string): Promise<{ url?: string; duracao_s?: number; erro?: string }> {
-  try {
-    const v = await metaGet<{ source?: string; length?: number }>(`/${videoId}`, { fields: 'source,length' });
-    if (!v.source) return { erro: 'a Meta não devolveu o arquivo do vídeo (campo source vazio; falta permissão ou o vídeo não é da conta)' };
-    return { url: v.source, duracao_s: v.length };
-  } catch (e) {
-    return { erro: mensagem(e) };
-  }
+/** video_id → arquivo .mp4 (campo `source`), com o token de anúncios e, se preciso, o da Página. */
+async function dadosDoVideo(leitor: LeitorMeta, videoId: string): Promise<{ url?: string; duracao_s?: number; erro?: string }> {
+  const r = await leitor.get<{ source?: string; length?: number }>(`/${videoId}`, { fields: 'source,length' }, (v) => !!v.source);
+  return r.dado ? { url: r.dado.source, duracao_s: r.dado.length } : { erro: `vídeo ${videoId}: ${r.erro}` };
 }
 
 /** Anúncio que reaproveita um post: lê as mídias do post (imagens, vídeos e cartões). */
-async function refsDoPost(postId: string): Promise<{ refs: RefsCriativo; aviso?: string }> {
+async function refsDoPost(leitor: LeitorMeta, postId: string): Promise<{ refs: RefsCriativo; aviso?: string }> {
   const refs: RefsCriativo = { hashes: [], videos: [], urls: [] };
-  try {
-    const post = await metaGet<{ attachments?: { data?: Obj[] } }>(`/${postId}`, {
-      fields: 'attachments{media_type,type,target{id},media{image{src}},subattachments{media_type,type,target{id},media{image{src}}}}',
-    });
-    const olha = (a: Obj, rotulo: string): void => {
-      const tipo = `${str(a.media_type) ?? ''} ${str(a.type) ?? ''}`.toLowerCase();
-      if (tipo.includes('video')) junta(refs.videos, obj(a.target).id, rotulo);
-      else junta(refs.urls, obj(obj(obj(a.media).image)).src, rotulo);
-    };
-    for (const a of post.attachments?.data ?? []) {
-      const filhos = arr(obj(a.subattachments).data);
-      if (filhos.length) filhos.forEach((f, i) => olha(f, `cartao ${i + 1}`));
-      else olha(a, 'midia do post');
-    }
-    return { refs };
-  } catch (e) {
-    return { refs, aviso: `não consegui ler o post ${postId} (${mensagem(e)})` };
+  const r = await leitor.get<{ attachments?: { data?: Obj[] } }>(
+    `/${postId}`,
+    { fields: 'attachments{media_type,type,target{id},media{image{src}},subattachments{media_type,type,target{id},media{image{src}}}}' },
+    () => true
+  );
+  if (!r.dado) return { refs, aviso: `não consegui ler o post ${postId} (${r.erro})` };
+  const olha = (a: Obj, rotulo: string): void => {
+    const tipo = `${str(a.media_type) ?? ''} ${str(a.type) ?? ''}`.toLowerCase();
+    if (tipo.includes('video')) junta(refs.videos, obj(a.target).id, rotulo, `post ${postId}`);
+    else junta(refs.urls, obj(obj(obj(a.media).image)).src, rotulo, `post ${postId}`);
+  };
+  for (const a of r.dado.attachments?.data ?? []) {
+    const filhos = arr(obj(a.subattachments).data);
+    if (filhos.length) filhos.forEach((f, i) => olha(f, `cartao ${i + 1}`));
+    else olha(a, 'midia do post');
   }
+  return { refs };
+}
+
+/** Mídia do Instagram (post, reel ou carrossel) → arquivos. Exige que o token leia a conta do Instagram ligada à Página. */
+async function arquivosDoInstagram(leitor: LeitorMeta, igId: string): Promise<{ arquivos: Arquivo[]; erro?: string }> {
+  type Midia = { id?: string; media_type?: string; media_url?: string; children?: { data?: Midia[] } };
+  const r = await leitor.get<Midia>(
+    `/${igId}`,
+    { fields: 'id,media_type,media_url,children{id,media_type,media_url}' },
+    (m) => !!m.media_url || (m.children?.data ?? []).some((f) => !!f.media_url)
+  );
+  if (!r.dado) return { arquivos: [], erro: `mídia do Instagram ${igId}: ${r.erro}` };
+  const filhos = r.dado.children?.data ?? [];
+  const itens = filhos.length ? filhos.map((f, i) => ({ m: f, rotulo: `cartao ${i + 1}` })) : [{ m: r.dado, rotulo: 'instagram' }];
+  const arquivos: Arquivo[] = [];
+  for (const { m, rotulo } of itens) {
+    const tipo = (m.media_type ?? '').toUpperCase() === 'VIDEO' ? 'video' : 'imagem';
+    arquivos.push(
+      m.media_url
+        ? { tipo, rotulo, id: m.id ?? igId, fonte: 'instagram', url: m.media_url }
+        : { tipo, rotulo, id: m.id ?? igId, fonte: 'instagram', erro: 'o Instagram não devolveu o arquivo (media_url vazio)' }
+    );
+  }
+  return { arquivos };
+}
+
+/** Miniatura do criativo em tamanho maior; se não der, a miniatura pequena que veio com o anúncio. */
+async function miniatura(criativo: Obj, creativeId?: string): Promise<string | undefined> {
+  if (creativeId && /^\d+$/.test(creativeId)) {
+    try {
+      const c = await metaGet<{ thumbnail_url?: string }>(`/${creativeId}`, {
+        fields: 'thumbnail_url',
+        thumbnail_width: LADO_MINIATURA,
+        thumbnail_height: LADO_MINIATURA,
+      });
+      if (c.thumbnail_url) return c.thumbnail_url;
+    } catch {
+      // segue para a miniatura pequena
+    }
+  }
+  return str(criativo.thumbnail_url);
 }
 
 /** Resolve os anúncios em arquivos (com endereço), sem baixar nada. */
 export async function resolverArquivos(ads: Obj[]): Promise<AnuncioArquivos[]> {
+  const leitor = new LeitorMeta();
   const refsPorAd = new Map<string, { refs: RefsCriativo; avisos: string[] }>();
   for (const ad of ads) {
     const id = String(ad.id);
@@ -157,7 +254,7 @@ export async function resolverArquivos(ads: Obj[]): Promise<AnuncioArquivos[]> {
     const avisos: string[] = [];
     const vazio = refs.hashes.length + refs.videos.length + refs.urls.length === 0;
     if (vazio && refs.postId) {
-      const post = await refsDoPost(refs.postId);
+      const post = await refsDoPost(leitor, refs.postId);
       if (post.aviso) avisos.push(post.aviso);
       refs.hashes.push(...post.refs.hashes);
       refs.videos.push(...post.refs.videos);
@@ -179,21 +276,32 @@ export async function resolverArquivos(ads: Obj[]): Promise<AnuncioArquivos[]> {
       const im = imagens.get(h.id);
       arquivos.push(
         im
-          ? { tipo: 'imagem', rotulo: h.rotulo, url: im.url, largura: im.largura, altura: im.altura }
-          : { tipo: 'imagem', rotulo: h.rotulo, erro: `image_hash ${h.id} não está na biblioteca de imagens da conta` }
+          ? { tipo: 'imagem', rotulo: h.rotulo, id: h.id, fonte: h.fonte, url: im.url, largura: im.largura, altura: im.altura }
+          : { tipo: 'imagem', rotulo: h.rotulo, id: h.id, fonte: h.fonte, erro: `image_hash ${h.id} não está na biblioteca de imagens da conta` }
       );
     }
-    for (const u of refs.urls) arquivos.push({ tipo: 'imagem', rotulo: u.rotulo, url: u.id });
+    for (const u of refs.urls) arquivos.push({ tipo: 'imagem', rotulo: u.rotulo, fonte: u.fonte, url: u.id });
     for (const v of refs.videos) {
-      const d = await dadosDoVideo(v.id);
-      arquivos.push({ tipo: 'video', rotulo: v.rotulo, url: d.url, duracao_s: d.duracao_s, erro: d.erro });
+      const d = await dadosDoVideo(leitor, v.id);
+      arquivos.push({ tipo: 'video', rotulo: v.rotulo, id: v.id, fonte: v.fonte, url: d.url, duracao_s: d.duracao_s, erro: d.erro });
     }
 
-    if (arquivos.length === 0) {
-      const mini = str(obj(ad.creative).thumbnail_url);
+    // Reserva 1: nada saiu, ou todo vídeo falhou → a mesma mídia pelo Instagram.
+    const algumOk = arquivos.some((a) => a.url);
+    const videoFalhou = arquivos.some((a) => a.tipo === 'video') && !arquivos.some((a) => a.tipo === 'video' && a.url);
+    if (refs.igMediaId && (!algumOk || videoFalhou)) {
+      const ig = await arquivosDoInstagram(leitor, refs.igMediaId);
+      if (ig.erro) avisos.push(`não consegui ler pelo Instagram: ${ig.erro}`);
+      if (ig.arquivos.some((a) => a.url)) avisos.push(`mídia obtida pelo Instagram (${refs.igMediaId})`);
+      arquivos.push(...ig.arquivos);
+    }
+
+    // Reserva 2: ainda sem nenhum arquivo → miniatura (em tamanho maior, se a Meta der).
+    if (!arquivos.some((a) => a.url)) {
+      const mini = await miniatura(obj(ad.creative), refs.creativeId);
       if (mini) {
-        arquivos.push({ tipo: 'miniatura', rotulo: 'miniatura', url: mini });
-        avisos.push('só a miniatura (baixa resolução) está disponível para este anúncio');
+        arquivos.push({ tipo: 'miniatura', rotulo: 'miniatura', id: refs.creativeId, fonte: 'criativo', url: mini });
+        avisos.push('só a miniatura está disponível para este anúncio');
       } else {
         avisos.push('nenhum arquivo encontrado neste criativo');
       }
