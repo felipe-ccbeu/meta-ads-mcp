@@ -142,7 +142,10 @@ Valores de orçamento são em **centavos** (mínimo 1500 = R$ 15,00).
 ### Baixar criativos (`get_ad_creative_assets`, `download_ad_creatives`)
 
 - Sem filtro, pegam os anúncios **ATIVOS** da conta. Filtros: `ad_id`, `adset_id` ou `campaign_id` (só um), `status` e `max_ads` (padrão 100; acima disso, filtre).
-- Imagem: vem da biblioteca de imagens da conta, em tamanho original. Vídeo: o arquivo `.mp4` (campo `source`). Carrossel: um arquivo por cartão. Anúncio que reaproveita um post: lê as mídias do post; se não conseguir, devolve só a miniatura e um aviso.
+- Imagem: vem da biblioteca de imagens da conta, em tamanho original. Vídeo: o arquivo `.mp4` (campo `source`). Carrossel: um arquivo por cartão. Anúncio que reaproveita um post: lê as mídias do post.
+- Vídeo ou post publicado na Página: se o token de anúncios não tiver permissão (`#10`/`#100`), o MCP pede o token da Página (`GET /{META_PAGE_ID}?fields=access_token`, uma vez por rodada, só em memória) e tenta de novo. Para isso o token precisa administrar a Página e ter `pages_read_engagement`.
+- Se ainda assim os vídeos falharem, tenta a mesma mídia pelo Instagram (`effective_instagram_media_id`, exige `instagram_basic`). Sem nenhum arquivo, devolve a miniatura em 1080 px (ou a pequena) e um aviso.
+- Cada arquivo traz `id` e `fonte` (de onde o ID saiu), para diagnosticar erros.
 - `download_ad_creatives` exige `output_dir` (caminho absoluto) e grava em `<output_dir>/<ad_id>/NN-tipo-rotulo.ext`. Só baixa de domínios da Meta (https) e não envia o token ao CDN. Vídeo respeita `MAX_VIDEO_MB`; imagem, 50 MB.
 - Os endereços da Meta expiram em horas: baixe logo depois de listar.
 
