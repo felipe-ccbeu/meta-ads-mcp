@@ -98,6 +98,8 @@ Se faltar `META_ACCESS_TOKEN`, `META_AD_ACCOUNT_ID` ou `META_PAGE_ID`, o servido
 | | `get_owned_domains` | Domínios do Business Manager, para conferir verificação (só leitura) |
 | Públicos | `search_targeting` | Busca IDs de interesses, cargos, empregadores e comportamentos (só leitura) |
 | | `list_audiences` | Públicos personalizados da conta, com tamanho aproximado (só leitura) |
+| | `create_audience` | Cria público de remarketing: visitantes do site pelo pixel (dias, evento, URL) ou semelhante (lookalike) |
+| | `delete_audience` | Apaga um público personalizado (exige `confirm: true`) |
 | Campanhas | `create_campaign` | Cria campanha (pausada por padrão) |
 | | `get_campaigns` | Lista campanhas |
 | | `toggle_campaign` | Pausa ou ativa a campanha inteira (ativar exige `confirm: true`) |
@@ -169,7 +171,7 @@ Valores de orçamento são em **centavos** (mínimo 1500 = R$ 15,00).
 - `flexible_spec` (avançado) recebe uma lista de blocos, combinados com E. Não use junto com os quatro acima.
 - `custom_audiences` inclui públicos e `excluded_custom_audiences` exclui (IDs de `list_audiences`).
 - **`update_adset` mescla**: ele lê a segmentação atual e muda só o que foi pedido. Interesses/cargos/`flexible_spec` e as listas de públicos **substituem** o valor atual; lista vazia (`[]`) remove.
-- O MCP aplica públicos que já existem. Criar público novo (por exemplo, visitantes do site) continua no Ads Manager.
+- Públicos novos saem de `create_audience`: `kind=website` (pixel + `retention_days` de 1 a 180, `event` e `url_contains` opcionais) ou `kind=lookalike` (`origin_audience_id`, `country`, `ratio` de 0.01 a 0.10). O retorno traz o ID para usar em `custom_audiences`. Lista de clientes (e-mail/telefone) e engajamento ainda ficam no Ads Manager.
 
 ## Fluxos típicos
 

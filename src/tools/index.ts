@@ -12,7 +12,7 @@ import { err } from './types.js';
 import { CONFIRM_PROP } from '../safety.js';
 
 // Ferramentas que gastam dinheiro ou apagam: ganham a propriedade `confirm` no schema.
-const CONFIRM_TOOLS = new Set(['toggle_ad', 'delete_ad', 'update_adset', 'create_adset', 'create_campaign', 'toggle_campaign', 'delete_adset', 'delete_campaign']);
+const CONFIRM_TOOLS = new Set(['toggle_ad', 'delete_ad', 'update_adset', 'create_adset', 'create_campaign', 'toggle_campaign', 'delete_adset', 'delete_campaign', 'delete_audience']);
 
 function withConfirm<T extends { name: string; inputSchema: { properties: object } }>(def: T): T {
   if (!CONFIRM_TOOLS.has(def.name)) return def;
